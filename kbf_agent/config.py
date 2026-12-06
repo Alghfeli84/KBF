@@ -51,6 +51,8 @@ class Config:
     updates_install_only_weekend: bool
     improve_research_days: float
     state_file: Path = field(default=Path("kbf_state.json"))
+    config_path: Path = field(default=Path("config.yaml"))
+    ai_backend: str = "claude_code"
 
 
 def _env(name: str | None) -> str:
@@ -115,4 +117,6 @@ def load_config(path: str | Path) -> Config:
         updates_install_only_weekend=bool(maint.get("updates_install_only_weekend", True)),
         improve_research_days=float(maint.get("improve_research_days", 7)),
         state_file=data_dir / "kbf_state.json",
+        config_path=path,
+        ai_backend=str(ai.get("backend", "claude_code")).lower(),
     )

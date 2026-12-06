@@ -30,8 +30,6 @@ HELP = """أوامر الوكيل:
 /updates — فحص تحديثات ويندوز (الجهازين)
 /improve — ابحث في النت عن تحسينات مجانية موثوقة
 /pending — الطلبات اللي تنتظر موافقتك
-/cost — كم صرف الذكاء الاصطناعي وكم باقي من الرصيد
-/credit 10 — سجّل إنك شحنت 10$ (عشان يحسب الباقي)
 /approve ID — موافقة   |   /deny ID — رفض
 /ignore ID — لا تراقب منصة (أغلقتها عمداً)   |   /watch ID — رجّع مراقبتها
 أي كلام ثاني: أرد عليك بالذكاء الاصطناعي وأنفذ اللي تطلبه."""
@@ -46,11 +44,15 @@ class Node:
         self.approvals = Approvals(self)
         self.actions = Actions(self)
         self.brain = None
-        if cfg.ai_enabled:
+        if cfg.ai_enabled and cfg.ai_backend != "none":
             try:
-                from .ai import Brain
-                self.brain = Brain(self)
-            except Exception as e:  # missing key or library: keep running without AI
+                if cfg.ai_backend == "api":
+                    from .ai import Brain
+                    self.brain = Brain(self)
+                else:  # claude_code: the owner's Claude subscription, no API key
+                    from .ai_claude_code import ClaudeCodeBrain
+                    self.brain = ClaudeCodeBrain(self)
+            except Exception as e:  # not installed / no key: keep running with the free repairs
                 log.warning("AI disabled: %s", e)
         self.terminals: dict[str, terminals.Terminal] = {}
         self.issue_seen: dict[str, float] = {}
@@ -357,6 +359,13 @@ class Node:
             self.tg.send(f"🟠 رصيد API قرب يخلص: باقي تقريباً {rem:.2f}$.\n"
                          "اشحن من console.anthropic.com ← Billing، وبعدها اكتب /credit والمبلغ.")
 
+    def subscription_limit_reached(self):
+        now = time.time()
+        if now - self.state.get("limit_alert", 0) > 6 * 3600:
+            self.state.set("limit_alert", now)
+            self.tg.send("🟠 وصلت حد الاستخدام في اشتراك Claude. المراقبة والإصلاحات المجانية مستمرة، "
+                         "ووكيل الصيانة الذكي يرجع لحاله لما يتجدد الحد.")
+
     def credit_ran_out(self):
         now = time.time()
         if now - self.state.get("credit_out_alert", 0) > 12 * 3600:
@@ -421,6 +430,9 @@ class Node:
                 self.peer_action("run_improvements", {})
             return "بديت البحث، بيوصلك الرد بعد دقائق."
         if cmd == "/cost":
+            if self.cfg.ai_backend != "api":
+                return ("وكيل الصيانة يشتغل باشتراكك في Claude (Claude Code)، فما فيه رصيد API يخلص. "
+                        "إذا وصلت حد الاستخدام، أبلغك والإصلاحات المجانية تكمّل.")
             return self.cost_text()
         if cmd == "/credit":
             try:
@@ -464,11 +476,19 @@ class Node:
                             reply = "الذكاء الاصطناعي غير مفعّل. اكتب /help للأوامر."
                         else:
                             self.tg.send("⏳ لحظة...")
-                            reply = self.brain.chat(text)
+                            threading.Thread(target=self._chat, args=(text,), daemon=True).start()
+                            continue
                 except Exception as e:
                     log.exception("command failed")
                     reply = f"⚠️ صار خطأ: {e}"
                 self.tg.send(reply)
+
+    def _chat(self, text: str):
+        try:
+            self.tg.send(self.brain.chat(text))
+        except Exception as e:
+            log.exception("chat failed")
+            self.tg.send(f"⚠️ صار خطأ: {e}")
 
     # ================= HTTP server for the other PC =================
     def peer_api(self, path: str, body: dict) -> dict:
@@ -481,6 +501,10 @@ class Node:
             if action == "run_improvements":
                 threading.Thread(target=self.run_improvements, daemon=True).start()
                 return {"result": "started"}
+            if action == "tool_defs":
+                return {"result": self.actions.tool_defs()}
+            if action == "other_pc":
+                return {"result": self.peer_action(str(args.get("action", "")), args.get("args") or {})}
             if action == "spend":
                 return {"result": {"since_credit": self.spend.since_credit(), "month": self.spend.month()}}
             if action == "set_credit":

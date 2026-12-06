@@ -10,9 +10,15 @@ from .config import load_config
 
 def main():
     ap = argparse.ArgumentParser(prog="kbf_agent")
-    ap.add_argument("command", choices=["run", "check"], help="run = keep watching; check = print status once")
+    ap.add_argument("command", choices=["run", "check", "mcp"],
+                    help="run = keep watching; check = print status once; mcp = tools for Claude Code")
     ap.add_argument("--config", default="config.yaml")
     a = ap.parse_args()
+
+    if a.command == "mcp":  # started by Claude Code; stdout is the protocol, so no console logging
+        from .mcp_server import serve
+        serve(a.config)
+        return
 
     cfg = load_config(a.config)
     handlers = [logging.StreamHandler(),

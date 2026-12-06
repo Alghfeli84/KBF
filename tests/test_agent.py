@@ -170,3 +170,64 @@ def test_spend_and_low_credit_warning(cfg, monkeypatch):
     node.check_credit()
     assert len(sent) == 1 and "قرب يخلص" in sent[0]
     assert "الباقي من الرصيد: 0.80$" in node.cost_text()
+
+
+def test_mcp_server_exposes_allowed_actions(cfg):
+    import io
+
+    from kbf_agent import mcp_server
+
+    node = Node(cfg)
+    node.start_http()
+    cfg_file = cfg.config_path
+    text = cfg_file.read_text().replace("listen_port: 0", f"listen_port: {node._srv_port}")
+    cfg_file.write_text(text)
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_terminals", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "format_disk", "arguments": {}}},
+    ]
+    out = io.StringIO()
+    mcp_server.serve(str(cfg_file), io.StringIO("\n".join(json.dumps(m) for m in msgs)), out)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4]  # the notification got no reply
+    names = {t["name"] for t in replies[1]["result"]["tools"]}
+    assert {"restart_terminal", "restore_snapshot", "reboot_pc"} <= names
+    assert "لا توجد منصات" in replies[2]["result"]["content"][0]["text"]
+    assert "unknown action" in replies[3]["result"]["content"][0]["text"]
+
+
+def _fake_claude(tmp_path, body: str):
+    exe = tmp_path / "claude"
+    exe.write_text("#!/usr/bin/env python3\nimport json, os, sys\nprompt = sys.stdin.read()\n" + body)
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def test_claude_code_brain_uses_subscription_not_api_key(cfg, tmp_path, monkeypatch):
+    from kbf_agent.ai_claude_code import ClaudeCodeBrain
+
+    exe = _fake_claude(tmp_path, "print(json.dumps({'type': 'result', 'is_error': False, "
+                                 "'result': 'key=' + str('ANTHROPIC_API_KEY' in os.environ) + ' ' + sys.argv[1]}))")
+    cfg.raw["claude_code"] = {"path": exe}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-be-used")
+    node = Node(cfg)
+    brain = ClaudeCodeBrain(node)
+    assert brain.fix_incident("MT5 down") == "key=False -p"
+    mcp = json.loads(brain.mcp_file.read_text())["mcpServers"]["kbf"]
+    assert mcp["args"][-1] == str(cfg.config_path)
+
+
+def test_claude_code_limit_falls_back(cfg, tmp_path, monkeypatch):
+    from kbf_agent.ai_claude_code import ClaudeCodeBrain
+
+    exe = _fake_claude(tmp_path, "print(json.dumps({'type': 'result', 'is_error': True, "
+                                 "'result': 'Claude usage limit reached'})); sys.exit(1)")
+    cfg.raw["claude_code"] = {"path": exe}
+    node = Node(cfg)
+    sent = []
+    monkeypatch.setattr(node.tg, "send", sent.append)
+    out = ClaudeCodeBrain(node).fix_incident("x")
+    assert "حد الاستخدام" in out and len(sent) == 1

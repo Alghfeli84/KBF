@@ -19,7 +19,11 @@ if (-not (Test-Path "$root\config.yaml")) {
     notepad "$root\config.yaml"
     exit 0
 }
-foreach ($v in "KBF_SHARED_SECRET", "KBF_TELEGRAM_TOKEN", "ANTHROPIC_API_KEY") {
+if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+    Write-Host "Claude Code is not installed: the maintenance agent will run with free repairs only." -ForegroundColor Yellow
+    Write-Host "Install it (see README), run 'claude' once and log in with your Claude account, then run this again." -ForegroundColor Yellow
+}
+foreach ($v in "KBF_SHARED_SECRET", "KBF_TELEGRAM_TOKEN") {
     if (-not [Environment]::GetEnvironmentVariable($v, "User")) {
         Write-Host "Missing $v. Set it with:  setx $v ""value""   (see README)" -ForegroundColor Yellow
     }
