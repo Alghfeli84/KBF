@@ -1,0 +1,59 @@
+# KBF agent settings. Copy to config.yaml on each PC and edit.
+# Secrets are NOT written here: they go in environment variables (see README).
+
+node:
+  name: PC1                 # PC2 on the other computer
+  role: lead                # lead on one PC, follower on the other
+  listen_host: 0.0.0.0
+  listen_port: 8765
+  peer_url: http://192.168.1.20:8765   # the OTHER PC's local IP
+  peer_host: ""             # the other PC's name (e.g. DESKTOP-O42FJ71) to restart its agent remotely; optional
+  shared_secret_env: KBF_SHARED_SECRET
+
+telegram:
+  bot_token_env: KBF_TELEGRAM_TOKEN
+  chat_id: 0                # your Telegram chat id (README explains how to get it)
+
+ai:
+  enabled: true
+  # claude-opus-5-5 is the most capable (about $0.10 per repair).
+  # claude-haiku-5-5 is much cheaper (under 1 cent per repair) but less clever.
+  model: claude-opus-5-5
+  effort: high
+  max_steps: 12
+  max_incidents_per_hour: 6 # cost cap: beyond this, problems are sent to you without AI
+
+terminals:
+  # Running MT4/MT5 terminals are found by themselves. Add here any that may be closed
+  # when the agent starts, so it knows to start them.
+  extra: []
+  # - path: C:\Program Files\MetaTrader 5\terminal64.exe
+  #   name: MT5 main
+  #   args: []              # e.g. ["/portable"]
+
+programs:                   # other programs to keep running
+  []
+  # - name: BinFadilBridge
+  #   exe: C:\BinFadilBridge-PC2\BinFadilBridge.exe
+  #   args: ""
+  #   restart_if_dead: true
+
+checks:
+  interval_seconds: 60
+  disconnect_grace_minutes: 3
+  hung_checks_before_action: 3
+  disk_min_free_gb: 10
+  ram_max_percent: 90
+  cpu_max_percent: 95
+  internet_hosts: [1.1.1.1, 8.8.8.8]
+
+snapshots:
+  dir: C:\KBF\snapshots
+  keep: 10
+  every_hours: 24
+
+maintenance:
+  allow_reboot_without_approval: false
+  windows_updates_check_hours: 12
+  updates_install_only_weekend: true
+  improve_research_days: 7

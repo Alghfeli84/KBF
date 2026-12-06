@@ -1,0 +1,148 @@
+import json
+import os
+import zipfile
+
+import pytest
+import requests
+
+os.environ.setdefault("KBF_SHARED_SECRET", "test-secret")
+
+from kbf_agent import snapshots, terminals  # noqa: E402
+from kbf_agent.config import load_config  # noqa: E402
+from kbf_agent.node import Node  # noqa: E402
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text(f"""
+data_dir: {tmp_path / 'data'}
+node: {{name: PC1, role: lead, listen_host: 127.0.0.1, listen_port: 0}}
+ai: {{enabled: false}}
+snapshots: {{dir: {tmp_path / 'snaps'}, keep: 3}}
+""", encoding="utf-8")
+    return load_config(p)
+
+
+def make_terminal(tmp_path):
+    data = tmp_path / "mt5"
+    (data / "config").mkdir(parents=True)
+    (data / "config" / "common.ini").write_text("Login=123")
+    (data / "MQL5" / "Experts").mkdir(parents=True)
+    (data / "MQL5" / "Experts" / "MyEA.ex5").write_bytes(b"EA-v1")
+    (data / "logs").mkdir()
+    return terminals.Terminal("abc12345", "MT5", str(data / "terminal64.exe"), [], str(data), str(data), name="MT5")
+
+
+def test_analyse_lines_detects_connection_and_errors():
+    lines = [
+        "CS\t0\t10:00:00.1\tNetwork\t'123': authorized on Broker-Live",
+        "CS\t0\t10:05:00.1\tNetwork\t'123': connection to Broker-Live lost",
+        "EX\t2\t10:06:00.1\tMyEA (EURUSD,H1)\tarray out of range in 'MyEA.mq5' (120,15)",
+        "EX\t0\t10:06:01.1\tMyEA (EURUSD,H1)\tOrderSend error 0",
+        "CS\t0\t10:07:00.1\tTrades\tautomated trading is disabled",
+    ]
+    r = terminals.analyse_lines(lines)
+    assert r["last_conn"] == "disconnected"
+    assert r["autotrading_off"]
+    assert any("array out of range" in e for e in r["errors"])
+    assert not any("error 0" in e for e in r["errors"])
+
+
+def test_read_new_lines_utf16_and_offsets(tmp_path):
+    log = tmp_path / "20261206.log"
+    log.write_bytes("old line\n".encode("utf-16"))
+    offsets = {}
+    assert terminals.read_new_lines(log, offsets) == []  # first sight: start at the end
+    log.write_bytes("old line\nnew line\n".encode("utf-16"))
+    assert terminals.read_new_lines(log, offsets) == ["new line"]
+    assert terminals.read_new_lines(log, offsets) == []
+
+
+def test_snapshot_restore_roundtrip(tmp_path):
+    t = make_terminal(tmp_path)
+    snap_dir = tmp_path / "snaps"
+    snapshots.take(t, snap_dir, keep=3, label="good")
+    ea = os.path.join(t.data_dir, "MQL5", "Experts", "MyEA.ex5")
+    with open(ea, "wb") as f:
+        f.write(b"broken")
+    res = snapshots.restore(t, snap_dir)
+    assert "restored" in res
+    with open(ea, "rb") as f:
+        assert f.read() == b"EA-v1"
+    # the broken state was kept too, so the restore itself can be undone
+    assert any(n.endswith("before-restore.zip") for n in snapshots.list_for(t, snap_dir))
+
+
+def test_snapshot_never_writes_outside(tmp_path):
+    t = make_terminal(tmp_path)
+    d = tmp_path / "snaps" / t.id
+    d.mkdir(parents=True)
+    with zipfile.ZipFile(d / "20260101-000000-good.zip", "w") as z:
+        z.writestr("../../evil.txt", "x")
+    snapshots.restore(t, tmp_path / "snaps", "20260101-000000-good.zip")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_approval_needed_actions_do_not_run(cfg, monkeypatch):
+    node = Node(cfg)
+    sent = []
+    monkeypatch.setattr(node.tg, "send", sent.append)
+    ran = []
+    monkeypatch.setattr(node.actions.all["reboot_pc"], "fn", lambda: ran.append(1) or "rebooting")
+    out = node.actions.run("reboot_pc", {})
+    assert "NOT run" in out and not ran
+    req_id = next(iter(node.approvals.pending))
+    assert "/approve " + req_id in sent[-1]
+    assert "rebooting" in node.approvals.decide(req_id, True)
+    assert ran == [1]
+
+
+def test_unknown_action_rejected(cfg):
+    assert "unknown action" in Node(cfg).actions.run("format_disk", {})
+
+
+def test_same_issue_reported_once(cfg, monkeypatch):
+    node = Node(cfg)
+    sent = []
+    monkeypatch.setattr(node.tg, "send", sent.append)
+    node._handle_issues([("disk", "low disk")])
+    node._handle_issues([("disk", "low disk")])
+    assert len(sent) == 1
+
+
+def test_peer_api_requires_secret(cfg):
+    node = Node(cfg)
+    node.start_http()
+    port = node._srv_port
+    url = f"http://127.0.0.1:{port}/heartbeat"
+    assert requests.get(url, timeout=5).status_code == 403
+    r = requests.get(url, headers={"X-KBF-Secret": "test-secret"}, timeout=5)
+    assert r.status_code == 200 and json.loads(r.text)["name"] == "PC1"
+
+
+def test_ai_loop_runs_only_allowed_tools(cfg, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from kbf_agent import ai
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    node = Node(cfg)
+    brain = ai.Brain(node)
+    replies = iter([
+        NS(stop_reason="tool_use", container=None, content=[
+            NS(type="tool_use", id="t1", name="format_disk", input={}),
+            NS(type="tool_use", id="t2", name="list_terminals", input={})]),
+        NS(stop_reason="end_turn", container=None, content=[NS(type="text", text="تم")]),
+    ])
+    calls = []
+
+    def fake_create(**kw):
+        calls.append(kw)
+        return next(replies)
+
+    monkeypatch.setattr(brain, "_create", fake_create)
+    assert brain.fix_incident("terminal down") == "تم"
+    results = calls[1]["messages"][2]["content"]  # [user, assistant, tool results, ...]
+    assert "unknown action" in results[0]["content"]
+    assert "لا توجد منصات" in results[1]["content"]
