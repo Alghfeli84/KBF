@@ -25,8 +25,10 @@ ai:
 
 local_ai:
   url: http://127.0.0.1:11434
-  # Pick by the PC's RAM: 16 GB or more -> qwen2.5:7b   |   8 GB -> qwen2.5:3b
+  # Pick by the PC's RAM (keep ~6 GB free for Windows and MetaTrader):
+  #   8 GB -> qwen2.5:3b | 16 GB -> qwen2.5:7b | 32 GB -> qwen2.5:14b | 64 GB -> qwen2.5:32b
   model: qwen2.5:7b
+  num_thread: 0             # CPU threads for the model; 0 = half of them, the rest stay for MetaTrader
   keep_alive: 2m            # unload the model 2 minutes after use, so MetaTrader gets the memory back
   timeout_minutes: 10
   max_steps: 10

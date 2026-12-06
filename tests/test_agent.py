@@ -285,6 +285,7 @@ def test_local_brain_repairs_with_allowed_tools_only(cfg):
     assert brain.fix_incident("MT5 down") == "تم الفحص، ما فيه منصات."
     last = fake.requests[-1]
     assert last["model"] == "qwen2.5:7b" and last["keep_alive"] == "2m"
+    assert last["options"]["num_thread"] >= 2
     tool_msgs = [m for m in last["messages"] if m["role"] == "tool"]
     assert "unknown tool" in tool_msgs[0]["content"]
     assert "لا توجد منصات" in tool_msgs[1]["content"]

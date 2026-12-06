@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import re
 from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
@@ -113,6 +114,8 @@ class LocalBrain:
         self.keep_alive = str(lc.get("keep_alive", "2m"))
         self.timeout = int(lc.get("timeout_minutes", 10)) * 60
         self.max_steps = int(lc.get("max_steps", 10))
+        # Leave half the CPU to MetaTrader while the model thinks.
+        self.num_thread = int(lc.get("num_thread") or max(2, (os.cpu_count() or 4) // 2))
         try:
             requests.get(self.url + "/api/tags", timeout=5).raise_for_status()
         except requests.RequestException as e:
@@ -121,7 +124,7 @@ class LocalBrain:
     def _chat(self, messages: list[dict], tools: list[dict]) -> dict:
         r = requests.post(self.url + "/api/chat", timeout=self.timeout, json={
             "model": self.model, "messages": messages, "tools": tools, "stream": False,
-            "keep_alive": self.keep_alive, "options": {"temperature": 0.2}})
+            "keep_alive": self.keep_alive, "options": {"temperature": 0.2, "num_thread": self.num_thread}})
         r.raise_for_status()
         return r.json().get("message") or {}
 
