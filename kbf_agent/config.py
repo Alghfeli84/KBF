@@ -52,7 +52,7 @@ class Config:
     improve_research_days: float
     state_file: Path = field(default=Path("kbf_state.json"))
     config_path: Path = field(default=Path("config.yaml"))
-    ai_backend: str = "claude_code"
+    ai_backend: str = "local"
 
 
 def _env(name: str | None) -> str:
@@ -96,7 +96,7 @@ def load_config(path: str | Path) -> Config:
         telegram_token=_env(tg.get("bot_token_env", "KBF_TELEGRAM_TOKEN")),
         telegram_chat_id=int(chat_id) if chat_id else None,
         ai_enabled=bool(ai.get("enabled", True)),
-        ai_model=str(ai.get("model", "claude-opus-5-5")),
+        ai_model=str((raw.get("api") or {}).get("model") or ai.get("model", "claude-opus-5-5")),
         ai_effort=str(ai.get("effort", "high")),
         ai_max_steps=int(ai.get("max_steps", 12)),
         ai_max_incidents_per_hour=int(ai.get("max_incidents_per_hour", 6)),
@@ -118,5 +118,5 @@ def load_config(path: str | Path) -> Config:
         improve_research_days=float(maint.get("improve_research_days", 7)),
         state_file=data_dir / "kbf_state.json",
         config_path=path,
-        ai_backend=str(ai.get("backend", "claude_code")).lower(),
+        ai_backend=str(ai.get("backend", "local")).lower(),
     )

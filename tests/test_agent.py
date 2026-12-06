@@ -231,3 +231,87 @@ def test_claude_code_limit_falls_back(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(node.tg, "send", sent.append)
     out = ClaudeCodeBrain(node).fix_incident("x")
     assert "حد الاستخدام" in out and len(sent) == 1
+
+
+class FakeOllama:
+    """Answers /api/chat from a script of replies and records what it was sent."""
+
+    def __init__(self, replies):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        fake = self
+        self.replies = list(replies)
+        self.requests = []
+
+        class H(BaseHTTPRequestHandler):
+            def _send(self, data):
+                raw = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                self._send({"models": []})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.requests.append(body)
+                self._send({"message": fake.replies.pop(0)})
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+
+def test_local_brain_repairs_with_allowed_tools_only(cfg):
+    from kbf_agent.ai_local import LocalBrain
+
+    fake = FakeOllama([
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "format_disk", "arguments": {}}},
+            {"function": {"name": "list_terminals", "arguments": "{}"}}]},
+        # small models sometimes write the call as text
+        {"role": "assistant", "content": '{"name": "top_processes", "arguments": {}}'},
+        {"role": "assistant", "content": "تم الفحص، ما فيه منصات."},
+    ])
+    cfg.raw["local_ai"] = {"url": fake.url, "model": "qwen2.5:7b"}
+    node = Node(cfg)
+    brain = LocalBrain(node)
+    assert brain.fix_incident("MT5 down") == "تم الفحص، ما فيه منصات."
+    last = fake.requests[-1]
+    assert last["model"] == "qwen2.5:7b" and last["keep_alive"] == "2m"
+    tool_msgs = [m for m in last["messages"] if m["role"] == "tool"]
+    assert "unknown tool" in tool_msgs[0]["content"]
+    assert "لا توجد منصات" in tool_msgs[1]["content"]
+    assert tool_msgs[2]["tool_name"] == "top_processes"
+    assert {t["function"]["name"] for t in last["tools"]} >= {"restart_terminal", "reboot_pc"}
+
+
+def test_local_research_keeps_only_trusted_allowed_ideas(cfg):
+    from kbf_agent.ai_local import LocalBrain, read_web_page
+
+    good = {"title_ar": "خطة طاقة", "why_ar": "أداء ثابت", "risk": "low",
+            "source_url": "https://learn.microsoft.com/windows-hardware/power", "action": "set_power_high_performance"}
+    fake = FakeOllama([
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "propose_improvement", "arguments": good}},
+            {"function": {"name": "propose_improvement", "arguments": {**good, "source_url": "https://random-blog.example"}}},
+            {"function": {"name": "propose_improvement", "arguments": {**good, "action": "format_disk"}}}]},
+        {"role": "assistant", "content": "done"},
+    ])
+    cfg.raw["local_ai"] = {"url": fake.url}
+    ideas = LocalBrain(Node(cfg)).research_improvements("Windows 11, 16 GB")
+    assert ideas == [good]
+    assert read_web_page("https://evil.example/x").startswith("refused")
+
+
+def test_brain_waits_for_ollama(cfg):
+    cfg.ai_enabled, cfg.ai_backend = True, "local"
+    cfg.raw["local_ai"] = {"url": "http://127.0.0.1:9"}
+    node = Node(cfg)
+    assert node.brain is None and "Ollama is not running" in node.brain_error

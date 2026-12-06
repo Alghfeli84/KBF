@@ -34,7 +34,7 @@ def main():
         from . import terminals
         node.terminals = terminals.discover(node.state.section("terminals"), cfg.extra_terminals)
         print(node.status_text())
-        print("AI:", "on" if node.brain else "off", "| Telegram token:", "set" if cfg.telegram_token else "missing",
+        print("AI:", f"{cfg.ai_backend} ready" if node.brain else f"off ({node.brain_error or 'disabled'})", "| Telegram token:", "set" if cfg.telegram_token else "missing",
               "| peer:", ("answers" if node.peer_alive() else "no answer") if cfg.peer_url else "not configured")
         return
     node.run()

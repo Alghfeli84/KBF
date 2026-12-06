@@ -44,16 +44,9 @@ class Node:
         self.approvals = Approvals(self)
         self.actions = Actions(self)
         self.brain = None
-        if cfg.ai_enabled and cfg.ai_backend != "none":
-            try:
-                if cfg.ai_backend == "api":
-                    from .ai import Brain
-                    self.brain = Brain(self)
-                else:  # claude_code: the owner's Claude subscription, no API key
-                    from .ai_claude_code import ClaudeCodeBrain
-                    self.brain = ClaudeCodeBrain(self)
-            except Exception as e:  # not installed / no key: keep running with the free repairs
-                log.warning("AI disabled: %s", e)
+        self.brain_error = ""
+        self._brain_tried = 0.0
+        self._init_brain()
         self.terminals: dict[str, terminals.Terminal] = {}
         self.issue_seen: dict[str, float] = {}
         self.ai_runs: list[float] = []
@@ -64,6 +57,27 @@ class Node:
         self.hung_count: dict[str, int] = {}
         self.last_status: dict = {}
         self.stop_event = threading.Event()
+
+    def _init_brain(self):
+        """Start the AI backend; if it is not ready (e.g. Ollama not running yet), try again later."""
+        cfg = self.cfg
+        self._brain_tried = time.time()
+        if not cfg.ai_enabled or cfg.ai_backend == "none":
+            return
+        try:
+            if cfg.ai_backend == "api":
+                from .ai import Brain
+                self.brain = Brain(self)
+            elif cfg.ai_backend == "claude_code":
+                from .ai_claude_code import ClaudeCodeBrain
+                self.brain = ClaudeCodeBrain(self)
+            else:  # local: Ollama on this PC, fully independent
+                from .ai_local import LocalBrain
+                self.brain = LocalBrain(self)
+            self.brain_error = ""
+        except Exception as e:  # keep running with the free repairs
+            self.brain_error = str(e)
+            log.warning("AI not ready: %s", e)
 
     # ================= helpers used by actions =================
     def term(self, terminal_id: str) -> terminals.Terminal:
@@ -294,6 +308,8 @@ class Node:
     # ================= scheduled jobs =================
     def scheduled(self):
         now = time.time()
+        if self.brain is None and now - self._brain_tried > 600:
+            self._init_brain()
         if now - self.state.get("last_updates_check", 0) > self.cfg.updates_check_hours * 3600:
             self.state.set("last_updates_check", now)
             ups = system.pending_windows_updates()
@@ -430,6 +446,8 @@ class Node:
                 self.peer_action("run_improvements", {})
             return "بديت البحث، بيوصلك الرد بعد دقائق."
         if cmd == "/cost":
+            if self.cfg.ai_backend == "local":
+                return "وكيل الصيانة يشتغل بذكاء اصطناعي محلي على جهازك: مجاني بالكامل، بدون أي حساب أو رصيد."
             if self.cfg.ai_backend != "api":
                 return ("وكيل الصيانة يشتغل باشتراكك في Claude (Claude Code)، فما فيه رصيد API يخلص. "
                         "إذا وصلت حد الاستخدام، أبلغك والإصلاحات المجانية تكمّل.")
@@ -556,8 +574,7 @@ class Node:
     def run(self):
         self.start_http()
         threading.Thread(target=self.telegram_loop, daemon=True).start()
-        if self.brain:
-            threading.Thread(target=self.ai_worker, daemon=True).start()
+        threading.Thread(target=self.ai_worker, daemon=True).start()
         self.tg.send("🟢 الوكيل اشتغل. اكتب /help للأوامر.")
         while not self.stop_event.is_set():
             started = time.time()

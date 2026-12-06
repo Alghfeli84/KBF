@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-from .ai import BASE_RULES
+from .prompts import BASE_RULES
 
 log = logging.getLogger("kbf.claude_code")
 

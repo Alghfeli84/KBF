@@ -16,22 +16,31 @@ telegram:
 
 ai:
   enabled: true
-  # claude_code = uses your Claude subscription through Claude Code on this PC (no API key, no credit).
-  # api         = pay-as-you-go API key (ANTHROPIC_API_KEY).   none = free repairs only, no AI.
-  backend: claude_code
-  max_incidents_per_hour: 6 # beyond this, problems are sent to you without AI (saves your usage limits)
-  # used only with backend: api
-  model: claude-opus-5-5
-  effort: high
-  max_steps: 12
+  # local       = AI model running on this PC with Ollama: free, no account, fully independent (default)
+  # claude_code = your Claude subscription through Claude Code
+  # api         = pay-as-you-go API key (ANTHROPIC_API_KEY)
+  # none        = free repairs only, no AI
+  backend: local
+  max_incidents_per_hour: 6 # beyond this, problems are sent to you without AI
 
+local_ai:
+  url: http://127.0.0.1:11434
+  # Pick by the PC's RAM: 16 GB or more -> qwen2.5:7b   |   8 GB -> qwen2.5:3b
+  model: qwen2.5:7b
+  keep_alive: 2m            # unload the model 2 minutes after use, so MetaTrader gets the memory back
+  timeout_minutes: 10
+  max_steps: 10
+
+# Only for backend: claude_code
 claude_code:
-  path: ""                  # leave empty if "claude" works in a terminal
-  model: ""                 # empty = your account's default model
+  path: ""
+  model: ""
   timeout_minutes: 20
-  # false: Claude may only read files and use the agent's allowed actions.
-  # true:  Claude may also run any command and edit files on this PC (like a human IT person).
   full_control: false
+
+# Only for backend: api
+api:
+  model: claude-opus-5-5
 
 terminals:
   # Running MT4/MT5 terminals are found by themselves. Add here any that may be closed

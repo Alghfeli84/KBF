@@ -19,9 +19,28 @@ if (-not (Test-Path "$root\config.yaml")) {
     notepad "$root\config.yaml"
     exit 0
 }
-if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-    Write-Host "Claude Code is not installed: the maintenance agent will run with free repairs only." -ForegroundColor Yellow
-    Write-Host "Install it (see README), run 'claude' once and log in with your Claude account, then run this again." -ForegroundColor Yellow
+# First value in config.yaml matching a pattern, or $null if there is none.
+function Get-Cfg($pattern) {
+    $m = Select-String -Path "$root\config.yaml" -Pattern $pattern | Select-Object -First 1
+    if ($m) { return $m.Matches[0].Groups[1].Value } else { return $null }
+}
+
+# Local AI (Ollama): free and independent. Installed with winget if missing, then the model from config.yaml is downloaded.
+$backend = Get-Cfg "^\s*backend:\s*(\w+)"
+if (-not $backend -or $backend -eq "local") {
+    if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+        Write-Host "Installing Ollama (local AI)..."
+        winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    }
+    $model = Get-Cfg "^\s*model:\s*(qwen\S+|llama\S+|mistral\S+|gemma\S+)"
+    if (-not $model) { $model = "qwen2.5:7b" }
+    if (Get-Command ollama -ErrorAction SilentlyContinue) {
+        Write-Host "Downloading the AI model $model (several GB, one time only)..."
+        ollama pull $model
+    } else {
+        Write-Host "Ollama could not be installed automatically. Install it from ollama.com, then run this again." -ForegroundColor Yellow
+    }
 }
 foreach ($v in "KBF_SHARED_SECRET", "KBF_TELEGRAM_TOKEN") {
     if (-not [Environment]::GetEnvironmentVariable($v, "User")) {
@@ -51,7 +70,7 @@ Register-ScheduledTask -TaskName "KBF-Watchdog" -Action $wd -Trigger $wdTrigger 
     -Principal $principal -Force | Out-Null
 
 # Let the other PC on the local network reach this agent (not the internet: do not forward this port on the router).
-$port = (Select-String -Path "$root\config.yaml" -Pattern "listen_port:\s*(\d+)").Matches.Groups[1].Value
+$port = Get-Cfg "listen_port:\s*(\d+)"
 if (-not $port) { $port = 8765 }
 if (-not (Get-NetFirewallRule -DisplayName "KBF Agent" -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -DisplayName "KBF Agent" -Direction Inbound -Protocol TCP -LocalPort $port `
