@@ -146,3 +146,27 @@ def test_ai_loop_runs_only_allowed_tools(cfg, monkeypatch):
     results = calls[1]["messages"][2]["content"]  # [user, assistant, tool results, ...]
     assert "unknown action" in results[0]["content"]
     assert "لا توجد منصات" in results[1]["content"]
+
+
+def test_spend_and_low_credit_warning(cfg, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from kbf_agent.usage import cost_of
+
+    usage = NS(input_tokens=20_000, output_tokens=2_000, cache_creation_input_tokens=0,
+               cache_read_input_tokens=0, server_tool_use=NS(web_search_requests=2))
+    assert round(cost_of("claude-opus-5-5", usage), 4) == round(0.08 + 0.04 + 0.02, 4)
+
+    node = Node(cfg)
+    sent = []
+    monkeypatch.setattr(node.tg, "send", sent.append)
+    node.handle_command("/credit 1.5")
+    node.spend.add("claude-opus-5-5", usage)  # 0.14 spent, 1.36 left: below the $1 line? no
+    node.check_credit()
+    assert not sent
+    for _ in range(4):
+        node.spend.add("claude-opus-5-5", usage)  # 0.70 spent, 0.80 left
+    node.check_credit()
+    node.check_credit()
+    assert len(sent) == 1 and "قرب يخلص" in sent[0]
+    assert "الباقي من الرصيد: 0.80$" in node.cost_text()

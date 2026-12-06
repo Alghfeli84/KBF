@@ -19,6 +19,7 @@ from .approvals import Approvals
 from .config import Config
 from .state import State
 from .telegram import Telegram
+from .usage import LOW_CREDIT_SHARE, LOW_CREDIT_USD, Spend
 
 log = logging.getLogger("kbf.node")
 
@@ -29,6 +30,8 @@ HELP = """أوامر الوكيل:
 /updates — فحص تحديثات ويندوز (الجهازين)
 /improve — ابحث في النت عن تحسينات مجانية موثوقة
 /pending — الطلبات اللي تنتظر موافقتك
+/cost — كم صرف الذكاء الاصطناعي وكم باقي من الرصيد
+/credit 10 — سجّل إنك شحنت 10$ (عشان يحسب الباقي)
 /approve ID — موافقة   |   /deny ID — رفض
 /ignore ID — لا تراقب منصة (أغلقتها عمداً)   |   /watch ID — رجّع مراقبتها
 أي كلام ثاني: أرد عليك بالذكاء الاصطناعي وأنفذ اللي تطلبه."""
@@ -39,6 +42,7 @@ class Node:
         self.cfg = cfg
         self.state = State(cfg.state_file)
         self.tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, prefix=f"[{cfg.node_name}] ")
+        self.spend = Spend(self.state)
         self.approvals = Approvals(self)
         self.actions = Actions(self)
         self.brain = None
@@ -307,7 +311,58 @@ class Node:
         if self.brain and now - self.state.get("last_improve", 0) > self.cfg.improve_research_days * 86400:
             self.state.set("last_improve", now)
             threading.Thread(target=self.run_improvements, daemon=True).start()
+        self.check_credit()
         self.approvals.expire()
+
+    # ================= API credit =================
+    def _peer_spend(self) -> dict:
+        if not self.cfg.peer_url:
+            return {}
+        try:
+            return self._peer("POST", "/action", {"action": "spend", "args": {}})["result"]
+        except Exception:
+            return {}
+
+    def remaining_credit(self) -> float | None:
+        credit = self.spend.credit()
+        if credit is None:
+            return None
+        return credit - self.spend.since_credit() - self._peer_spend().get("since_credit", 0.0)
+
+    def cost_text(self) -> str:
+        peer = self._peer_spend()
+        month = self.spend.month() + peer.get("month", 0.0)
+        lines = [f"💵 صرف الذكاء الاصطناعي هذا الشهر (الجهازين): {month:.2f}$ تقريباً"]
+        rem = self.remaining_credit()
+        if rem is None:
+            lines.append("ما أعرف كم شحنت. اكتب مثلاً /credit 10 بعد ما تشحن، وأحسب لك الباقي.")
+        else:
+            lines.append(f"الباقي من الرصيد: {rem:.2f}$ تقريباً")
+            days = self.spend.days_left(rem)
+            if days is not None:
+                lines.append(f"بهالسرعة يكفي تقريباً {days:.0f} يوم")
+        lines.append("الرقم تقديري بالسعر الرسمي؛ الرصيد الدقيق في console.anthropic.com ← Billing.")
+        return "\n".join(lines)
+
+    def check_credit(self):
+        if not self.telegram_active():  # one PC sends the warning, not both
+            return
+        rem, credit = self.remaining_credit(), self.spend.credit()
+        s = self.state.section("spend")
+        if rem is None or s.get("low_alerted"):
+            return
+        if rem < LOW_CREDIT_USD or rem < credit * LOW_CREDIT_SHARE:
+            s["low_alerted"] = True
+            self.state.save()
+            self.tg.send(f"🟠 رصيد API قرب يخلص: باقي تقريباً {rem:.2f}$.\n"
+                         "اشحن من console.anthropic.com ← Billing، وبعدها اكتب /credit والمبلغ.")
+
+    def credit_ran_out(self):
+        now = time.time()
+        if now - self.state.get("credit_out_alert", 0) > 12 * 3600:
+            self.state.set("credit_out_alert", now)
+            self.tg.send("🔴 رصيد API خلص. المراقبة والإصلاحات المجانية مستمرة، بس وكيل الصيانة الذكي واقف.\n"
+                         "اشحن من console.anthropic.com ← Billing، وبعدها اكتب /credit والمبلغ.")
 
     def run_improvements(self):
         if not self.brain:
@@ -365,6 +420,17 @@ class Node:
             if self.cfg.peer_url:
                 self.peer_action("run_improvements", {})
             return "بديت البحث، بيوصلك الرد بعد دقائق."
+        if cmd == "/cost":
+            return self.cost_text()
+        if cmd == "/credit":
+            try:
+                amount = float(arg)
+            except ValueError:
+                return "اكتب المبلغ اللي شحنته بالدولار، مثال: /credit 10"
+            self.spend.set_credit(amount)
+            if self.cfg.peer_url:
+                self.peer_action("set_credit", {"amount": amount})
+            return f"تم. سجّلت رصيد {amount}$ وبنبّهك إذا قرب يخلص.\n" + self.cost_text()
         if cmd == "/pending":
             out = self.approvals.list_text()
             if self.cfg.peer_url:
@@ -415,6 +481,11 @@ class Node:
             if action == "run_improvements":
                 threading.Thread(target=self.run_improvements, daemon=True).start()
                 return {"result": "started"}
+            if action == "spend":
+                return {"result": {"since_credit": self.spend.since_credit(), "month": self.spend.month()}}
+            if action == "set_credit":
+                self.spend.set_credit(float(args.get("amount", 0)))
+                return {"result": "ok"}
             if action == "pending":
                 return {"result": self.approvals.list_text()}
             if action == "decide":

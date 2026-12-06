@@ -45,9 +45,12 @@ class Brain:
         kw.setdefault("output_config", {"effort": self.cfg.ai_effort})
         if self.cfg.ai_model in FALLBACK_MODELS:
             # If a safety check declines the request, the API retries it on another model itself.
-            return self.client.beta.messages.create(
+            resp = self.client.beta.messages.create(
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
-        return self.client.messages.create(**kw)
+        else:
+            resp = self.client.messages.create(**kw)
+        self.node.spend.add(getattr(resp, "model", kw["model"]), resp.usage)
+        return resp
 
     def _loop(self, system: str, user_text: str, tools: list[dict],
               run_tool: Callable[[str, dict], str], max_steps: int | None = None) -> str:
@@ -61,6 +64,11 @@ class Brain:
                 kw["container"] = container
             try:
                 response = self._create(**kw)
+            except anthropic.BadRequestError as e:
+                if "credit balance" in str(e).lower():
+                    self.node.credit_ran_out()
+                    return "⚠️ رصيد API خلص. الإصلاحات المجانية شغّالة، بس الذكاء الاصطناعي واقف لين تشحن."
+                return f"⚠️ خطأ من خدمة الذكاء الاصطناعي: {e.message}"
             except anthropic.AuthenticationError:
                 return "⚠️ مفتاح Anthropic API غير صحيح أو غير موجود (ANTHROPIC_API_KEY)."
             except anthropic.RateLimitError:
